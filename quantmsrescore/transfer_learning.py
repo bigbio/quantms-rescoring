@@ -11,7 +11,11 @@ from quantmsrescore.logging_config import get_logger
 from quantmsrescore.openms import OpenMSHelper, get_compiled_regex
 from quantmsrescore.alphapeptdeep import read_spectrum_file, _get_targets_df_for_psm
 from alphabase.peptide.fragment import create_fragment_mz_dataframe
-from quantmsrescore.ms2_model_manager import MS2ModelManager
+from quantmsrescore.ms2_model_manager import (
+    MS2ModelManager,
+    SAVED_MODEL_NAME,
+    SAVED_MODEL_NAME_SAFETENSORS,
+)
 import pandas as pd
 import ms2pip.exceptions as exceptions
 
@@ -44,6 +48,15 @@ logger = get_logger(__name__)
     "--save_model_dir",
     required=True,
     help="Path for the retrained model",
+)
+@click.option(
+    "--save_model_format",
+    type=click.Choice(["pth", "safetensors"], case_sensitive=False),
+    default="pth",
+    show_default=True,
+    help="Weight format. safetensors needs a peptdeep that supports it "
+         "(MannLabs/alphapeptdeep#290); elsewhere the run stops with an error "
+         "instead of writing a PyTorch checkpoint under a misleading name.",
 )
 @click.option(
     "--processes",
@@ -106,6 +119,7 @@ def transfer_learning(
         idparquet,
         mzml,
         save_model_dir: str,
+        save_model_format: str,
         processes,
         ms2_model_dir,
         ms2_tolerance,
@@ -184,6 +198,7 @@ def transfer_learning(
         epoch_to_train_ms2=epoch_to_train_ms2,
         force_transfer_learning=force_transfer_learning,
         save_model_dir=save_model_dir,
+        save_model_format=save_model_format,
         log_level=log_level.upper()
     )
     annotator.build_consensus_idparquet(idparquet, mzml)
@@ -201,6 +216,7 @@ class AlphaPeptdeepTrainer:
                  transfer_learning_test_ratio: float = 0.3,
                  epoch_to_train_ms2: int = 20,
                  force_transfer_learning: bool = False,
+                 save_model_format: str = "pth",
                  log_level: str = "INFO"):
         self.spec_file = None
         self.psms_df = []
@@ -216,6 +232,7 @@ class AlphaPeptdeepTrainer:
         self._ms2_tolerance_unit = ms2_tolerance_unit
         self._model_dir = ms2_model_path
         self._save_model_dir = save_model_dir
+        self._save_model_format = save_model_format
 
         # Set up logging
         from quantmsrescore.logging_config import configure_logging
@@ -361,4 +378,9 @@ class AlphaPeptdeepTrainer:
                                   force_transfer_learning=self._force_transfer_learning,
                                   epoch_to_train_ms2=self._epoch_to_train_ms2)
 
-        model_mgr.save_ms2_model(self._save_model_dir)
+        filename = (
+            SAVED_MODEL_NAME_SAFETENSORS
+            if str(self._save_model_format).lower() == "safetensors"
+            else SAVED_MODEL_NAME
+        )
+        model_mgr.save_ms2_model(self._save_model_dir, filename=filename)
