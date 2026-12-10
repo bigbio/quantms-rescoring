@@ -50,7 +50,13 @@ def add_sage_feature(idparquet: str, output_dir: str, feat_file: str):
 
     # Update search parameters with added features
     try:
-        features_existing = search_params["sp_metavalues"]["extra_features"]
+        # sp_metavalues is a list of metavalue dicts, not a dict: index it with a
+        # string and numpy raises IndexError, which the except below does not
+        # catch. get_meta_features walks the list, as snr.py already does.
+        features_existing = ParquetReader.get_meta_features(
+            search_params["sp_metavalues"],
+            "extra_features"
+        )
         if features_existing:
             existing_set = set(features_existing.split(","))
         else:

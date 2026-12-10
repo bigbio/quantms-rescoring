@@ -549,7 +549,7 @@ class AlphaPeptDeepAnnotator(AlphaPeptDeepFeatureGenerator):
                         epoch_to_train_ms2=self._epoch_to_train_ms2
                     )
                     if self._save_retrain_model:
-                        model_weights.save_ms2_model()
+                        self._save_retrained_model(model_weights)
 
                 except NoMatchingSpectraFound as e:
                     raise FeatureGeneratorException(
@@ -713,6 +713,19 @@ class AlphaPeptDeepAnnotator(AlphaPeptDeepFeatureGenerator):
             ]
         )
         return total_correlation / len(alphapeptdeep_results)
+
+    def _save_retrained_model(self, model_weights) -> None:
+        """Write the fine-tuned MS2 model into the model directory.
+
+        MS2ModelManager.save_ms2_model expects the directory and writes
+        ``retained_ms2.pth`` inside it, which is where a later run that is given
+        the same --ms2_model_dir finds it again through its ``*ms2.pth`` glob.
+        """
+        if not self.model_dir:
+            raise ValueError(
+                "A model directory (--ms2_model_dir) is required to save a retrained model"
+            )
+        model_weights.save_ms2_model(self.model_dir)
 
     def _get_model_manager_and_transfer_flag(self):
         if self._peptdeep_model:
