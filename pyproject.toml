@@ -3,7 +3,7 @@ name = "quantms-rescoring"
 description = "quantms-rescoring: Python scripts and helpers for the quantMS workflow"
 readme = "README.md"
 license = "MIT"
-version = "0.0.25"
+version = "0.0.26"
 authors = [
     "Yasset Perez-Riverol <ypriverol@gmail.com>",
     "Dai Chengxin <chengxin2024@126.com>",
@@ -40,6 +40,8 @@ pandas = "*"
 numpy = ">=1.25"
 psm-utils = "1.5.5"
 deepLC = "3.1.13"
+tensorflow = "<2.22"  # tensorflow 2.22 segfaults when DeepLC loads its models
+keras = "<3.16"  # keras 3.16 needs numpy>=2; peptdeep 1.4.1 pins numpy<2
 scipy = "*"
 pygam = "*"
 protobuf= "*"

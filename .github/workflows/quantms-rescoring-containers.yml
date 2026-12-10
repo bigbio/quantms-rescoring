@@ -53,6 +53,7 @@
        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
 
      - name: Log in to GitHub Container Registry
+       if: github.event_name != 'pull_request'
        uses: docker/login-action@5e57cd118135c172c3672efd75eb46360885c0ef
        with:
          registry: ghcr.io
@@ -76,7 +77,7 @@
        uses: docker/build-push-action@ca052bb54ab0790a636c9b5f226502c73d547a25
        with:
          context: .
-         push: ${{ github.event_name != 'workflow_dispatch' || github.event.inputs.push_images == 'true' }}
+         push: ${{ github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || github.event.inputs.push_images == 'true') }}
          tags: |
            ghcr.io/bigbio/quantms-rescoring:latest
            ghcr.io/bigbio/quantms-rescoring:${{ steps.version.outputs.VERSION }}
@@ -95,11 +96,11 @@
          sudo apt-get clean
          sudo rm -rf /var/lib/apt/lists/*
 
-     - name: Set up Singularity
+     - name: Set up Apptainer
        if: ${{ github.event_name != 'workflow_dispatch' || github.event.inputs.push_images == 'true' }}
-       uses: eWaterCycle/setup-singularity@931d4e31109e875b13309ae1d07c70ca8fbc8537
+       uses: eWaterCycle/setup-apptainer@95b5c781df5f72fd2271cc3cff06904a09d2a087 # v3
        with:
-         singularity-version: 3.8.7
+         apptainer-version: 1.6.0
 
      - name: Prepare Singularity temp dir
        run: mkdir -p /tmp/singularity-tmp /tmp/singularity-cache /tmp/singularity-lib
