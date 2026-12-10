@@ -84,6 +84,8 @@ class MS2ModelManager(ModelManager):
         self.ms2_model: pDeepModel = MS2pDeepModel(
             mask_modloss=mask_modloss, device=device
         )
+        if device == "cuda" and self.ms2_model.device.type != "cuda":
+            raise RuntimeError("AlphaPeptDeep could not initialize the requested CUDA device.")
         self.rt_model: AlphaRTModel = AlphaRTModel(device=device)
         self.ccs_model: AlphaCCSModel = AlphaCCSModel(device=device)
 
