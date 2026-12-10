@@ -65,6 +65,54 @@ if os.environ.get("QUANTMS_HPC_MODE", "").lower() in ("1", "true", "yes"):
     configure_torch_for_hpc(n_threads=1)
 
 
+#: Suffixes ModelInterface.load understands, once alphapeptdeep supports
+#: safetensors (MannLabs/alphapeptdeep#290). Older releases only read PyTorch.
+MODEL_SUFFIXES = (".pth", ".safetensors")
+
+#: Name of the fine-tuned model inside a model directory.
+SAVED_MODEL_NAME = "retained_ms2.pth"
+SAVED_MODEL_NAME_SAFETENSORS = "retained_ms2.safetensors"
+
+
+def supports_safetensors() -> bool:
+    """Whether the installed peptdeep can read and write safetensors weights.
+
+    Older releases save with torch.save regardless of the file name, so naming a
+    checkpoint .safetensors would produce a PyTorch pickle with a misleading
+    suffix. Callers must ask instead of assuming.
+    """
+    try:
+        from peptdeep.model.model_interface import is_safetensors_path  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
+def find_external_ms2_model(model_dir: str) -> Optional[str]:
+    """The MS2 weights in model_dir, or None.
+
+    Only model files count: ModelInterface.save also writes
+    retained_ms2.pth.txt, .model.py and two yaml files next to the weights, and a
+    plain `*ms2.*` glob would pick those up. Sorted, so a directory holding both a
+    PyTorch and a safetensors checkpoint resolves the same way every time.
+    """
+    # os.path.isfile follows symlinks, so a link to a model counts (that is how the
+    # Galaxy wrapper stages bundles) and a dangling one does not.
+    candidates = sorted(
+        path
+        for path in glob.glob(os.path.join(model_dir, "*ms2.*"))
+        if path.endswith(MODEL_SUFFIXES) and os.path.isfile(path)
+    )
+    if len(candidates) > 1:
+        logging.warning(
+            "Several MS2 models in %s, using %s: %s",
+            model_dir,
+            candidates[0],
+            ", ".join(os.path.basename(path) for path in candidates),
+        )
+    return candidates[0] if candidates else None
+
+
 class MS2ModelManager(ModelManager):
     """Extended ModelManager that uses MS2pDeepModel for MS2 predictions.
 
@@ -92,9 +140,9 @@ class MS2ModelManager(ModelManager):
         )
         self.model_url = "https://github.com/MannLabs/alphapeptdeep/releases/download/pre-trained-models/pretrained_models_v3.zip"
 
-        ms2_model_files = glob.glob(os.path.join(model_dir, "*ms2.pth"))
-        if ms2_model_files:
-            self.load_external_models(ms2_model_file=ms2_model_files[0])
+        ms2_model_file = find_external_ms2_model(model_dir)
+        if ms2_model_file:
+            self.load_external_models(ms2_model_file=ms2_model_file)
             self.model_str = model_dir
         else:
             self.download_model_path = os.path.join(model_dir, "pretrained_models_v3.zip")
@@ -344,8 +392,20 @@ class MS2ModelManager(ModelManager):
         else:
             self.model_str = "retrained_model"
 
-    def save_ms2_model(self, save_model_dir):
-        self.ms2_model.save(os.path.join(save_model_dir, "retained_ms2.pth"))
+    def save_ms2_model(self, save_model_dir, filename: str = SAVED_MODEL_NAME):
+        """Save the MS2 weights, choosing the format by the file name suffix.
+
+        Peptdeep decides between PyTorch and safetensors from the suffix, so a
+        .safetensors name is only usable on a release that supports it; asking for
+        one elsewhere is an error rather than a PyTorch pickle under the wrong name.
+        """
+        if filename.lower().endswith(".safetensors") and not supports_safetensors():
+            raise ValueError(
+                "The installed peptdeep cannot save safetensors weights; "
+                "upgrade to a release with MannLabs/alphapeptdeep#290, "
+                f"or save as {SAVED_MODEL_NAME} instead."
+            )
+        self.ms2_model.save(os.path.join(save_model_dir, filename))
 
 
 class MS2pDeepModel(pDeepModel):
