@@ -4,6 +4,11 @@ ms2rescore==3.2.1
 pandas
 numpy>=1.25
 deepLC==3.1.13
+# DeepLC pulls tensorflow/keras in unpinned. TensorFlow 2.22 / Keras 3.16
+# segfault on Linux when deeplcretrainer loads the bundled Keras model
+# (convert_to_eager_tensor during load_own_variables).
+tensorflow<2.22
+keras<3.16
 psm-utils==1.5.5
 scipy
 pygam
