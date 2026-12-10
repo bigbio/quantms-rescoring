@@ -51,7 +51,11 @@ configure_logging()
     "--feature_generators",
     help="Comma-separated list of feature generators to use (default: `ms2pip,deeplc`). See rescoring doc for further information",
     default="ms2pip,deeplc",
+    show_envvar=True,
+    envvar="RESCORING_FEATURE_GENERATORS",
 )
+@click.option("--device", type=click.Choice(["cpu", "cuda"]), default="cpu", show_default=True,
+              help="Device for AlphaPeptDeep.")
 @click.option(
     "--force_model",
     help="Force to run with provided MS2PIP model. Don't look for the best model and validation. Default False",
@@ -161,6 +165,7 @@ def msrescore2feature(
         transfer_learning_test_ratio,
         save_retrain_model,
         epoch_to_train_ms2,
+        device,
 ):
     """
     Annotate PSMs in an idXML file with additional features using specified models.
@@ -229,31 +234,36 @@ def msrescore2feature(
     # Use 1 thread per process to avoid thread explosion with multiprocessing
     # This is critical for Nextflow/Slurm where $task.cpus defines total parallelism
     # disable_gpu=True prevents CUDA initialization errors on CPU-only nodes
-    configure_threading(n_threads=1, verbose=True, disable_gpu=True)
-    configure_torch_threads(n_threads=1)
+    configure_threading(n_threads=1, verbose=True, disable_gpu=device == "cpu")
 
-    annotator = FeatureAnnotator(
-        feature_generators=feature_generators,
-        only_features=only_features,
-        ms2_model=ms2_model,
-        force_model=force_model,
-        find_best_model=find_best_model,
-        ms2_model_path=ms2_model_dir,
-        ms2_tolerance=ms2_tolerance,
-        ms2_tolerance_unit=ms2_tolerance_unit,
-        calibration_set_size=calibration_set_size,
-        valid_correlations_size=valid_correlations_size,
-        skip_deeplc_retrain=skip_deeplc_retrain,
-        processes=processes,
-        log_level=log_level.upper(),
-        spectrum_id_pattern=spectrum_id_pattern,
-        psm_id_pattern=psm_id_pattern,
-        consider_modloss=consider_modloss,
-        transfer_learning=transfer_learning,
-        transfer_learning_test_ratio=transfer_learning_test_ratio,
-        save_retrain_model=save_retrain_model,
-        epoch_to_train_ms2=epoch_to_train_ms2
-    )
+    try:
+        annotator = FeatureAnnotator(
+            feature_generators=feature_generators,
+            only_features=only_features,
+            ms2_model=ms2_model,
+            force_model=force_model,
+            find_best_model=find_best_model,
+            ms2_model_path=ms2_model_dir,
+            ms2_tolerance=ms2_tolerance,
+            ms2_tolerance_unit=ms2_tolerance_unit,
+            calibration_set_size=calibration_set_size,
+            valid_correlations_size=valid_correlations_size,
+            skip_deeplc_retrain=skip_deeplc_retrain,
+            processes=processes,
+            log_level=log_level.upper(),
+            spectrum_id_pattern=spectrum_id_pattern,
+            psm_id_pattern=psm_id_pattern,
+            consider_modloss=consider_modloss,
+            transfer_learning=transfer_learning,
+            transfer_learning_test_ratio=transfer_learning_test_ratio,
+            save_retrain_model=save_retrain_model,
+            epoch_to_train_ms2=epoch_to_train_ms2,
+            device=device,
+        )
+    except ValueError as exc:
+        raise click.UsageError(str(exc)) from exc
+    if find_best_model or "alphapeptdeep" in {name.strip() for name in feature_generators.split(",")}:
+        configure_torch_threads(n_threads=1)
     annotator.build_consensus_idparquet(idparquet, mzml)
     annotator.annotate()
 

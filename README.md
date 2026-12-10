@@ -261,7 +261,28 @@ Use the CPU-only image for jobs that do not need CUDA. It has the same
 `rescoring` commands and model options. Starting with releases built by the
 two-target workflow, CPU images use `latest-cpu` and `<version>-cpu`; existing
 `latest`, `<version>`, and Singularity tags remain CUDA-capable.
-Both Docker variants are Linux `amd64` (Apple Silicon Docker uses emulation).
+All Docker variants are Linux `amd64` (Apple Silicon Docker uses emulation).
+
+Predictor-specific tags under the same GHCR package use the suffixes below
+after either the release version or `latest`. All variants share the same
+base runtime layers.
+
+| Tag suffix | Supported predictors |
+| --- | --- |
+| `-deeplc-ms2pip-cpu` | DeepLC (including retraining), MS2PIP, or both. No PyTorch or CUDA. |
+| `-alphapeptdeep-gpu` | AlphaPeptDeep only, including transfer learning. CUDA PyTorch, no TensorFlow. |
+| `-cpu` | Full predictor set, including `--find_best_model`, with CPU wheels. |
+| No suffix | Legacy full image, including `--find_best_model`, with CUDA-enabled wheels. |
+
+AlphaPeptDeep defaults to CPU for compatibility. Pass `--device cuda` to
+`msrescore2feature` or `transfer_learning` and use Docker `--gpus all` to run
+it on NVIDIA hardware. A CUDA request fails if PyTorch cannot access the GPU.
+Run CUDA AlphaPeptDeep and DeepLC separately because DeepLC changes CUDA
+visibility. If you need both in one command, use a full image with the default
+CPU device. The AlphaPeptDeep image defaults to `--feature_generators
+alphapeptdeep`; the full images and DeepLC/MS2PIP image default to
+`ms2pip,deeplc`. Split images default to downloading only their supported
+downloadable models.
 
 ```sh
 # CPU-only
@@ -314,11 +335,16 @@ docker run --rm --platform linux/amd64 quantms-rescoring:local-cpu rescoring --h
 
 # CUDA-capable (also the default target)
 docker build --platform linux/amd64 --target gpu -t quantms-rescoring:local-gpu .
+
+# Predictor-specific images
+docker build --platform linux/amd64 --target deeplc-ms2pip-cpu -t quantms-rescoring:local-deeplc .
+docker build --platform linux/amd64 --target alphapeptdeep-gpu -t quantms-rescoring:local-alpha .
 ```
 
 Container dependencies are locked separately from source installs. Update them
-with Poetry 2.1.3 and Python 3.11 (`poetry -C containers lock` and
-`poetry -C containers/cpu lock`), then rebuild both targets. Both images use
+with Poetry 2.1.3 and Python 3.11 (`poetry -C <directory> lock` for `containers`,
+`containers/cpu`, `containers/deeplc-ms2pip`, and `containers/alphapeptdeep`),
+then rebuild the targets. All images use
 CPU XGBoost because MS2PIP evaluates pretrained trees on CPU. The GPU image
 retains CUDA-enabled PyTorch and TensorFlow.
 

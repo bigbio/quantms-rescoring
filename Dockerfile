@@ -8,11 +8,18 @@ COPY pyproject.toml README.md ./
 COPY quantmsrescore ./quantmsrescore
 COPY containers ./containers
 RUN /tools/bin/poetry build --format wheel \
- && /tools/bin/poetry -C containers check --lock \
- && /tools/bin/poetry -C containers/cpu check --lock \
- && /tools/bin/poetry -C containers export --output /tmp/gpu.lock \
- && /tools/bin/poetry -C containers/cpu export --output /tmp/cpu.lock \
- && python containers/runtime.py export /tmp/gpu.lock /tmp/cpu.lock
+ && mkdir /locks \
+ && for profile in gpu cpu deeplc-ms2pip-cpu alphapeptdeep-gpu; do \
+      case "$profile" in \
+        gpu) project=containers ;; \
+        cpu) project=containers/cpu ;; \
+        deeplc-ms2pip-cpu) project=containers/deeplc-ms2pip ;; \
+        alphapeptdeep-gpu) project=containers/alphapeptdeep ;; \
+      esac; \
+      /tools/bin/poetry -C "$project" check --lock \
+      && /tools/bin/poetry -C "$project" export --output "/locks/$profile.lock" || exit 1; \
+    done \
+ && python containers/runtime.py export /locks
 
 FROM ${PYTHON_IMAGE} AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -26,9 +33,37 @@ ENV HOME=/app \
     LANG=C.UTF-8 \
     PYTHONDONTWRITEBYTECODE=1
 WORKDIR /app
+RUN --mount=type=bind,from=packaging,source=/locks/common.lock,target=/tmp/runtime.lock \
+    python -m pip install --no-cache-dir --no-deps --no-compile --only-binary=:all: --require-hashes -r /tmp/runtime.lock \
+ && chmod 0755 /app
+
+FROM runtime AS deeplc-ms2pip-cpu
+ENV RESCORING_DOWNLOAD_MODELS=ms2pip
+RUN --mount=type=bind,from=packaging,source=/locks/deeplc-ms2pip-cpu.lock,target=/tmp/runtime.lock \
+    --mount=type=bind,from=packaging,source=/build/dist,target=/tmp/dist \
+    --mount=type=bind,from=packaging,source=/build/containers/runtime.py,target=/tmp/runtime.py \
+    python -m pip install --no-cache-dir --no-deps --no-compile --only-binary=:all: --require-hashes -r /tmp/runtime.lock \
+ && python -m pip install --no-cache-dir --no-deps --no-compile /tmp/dist/*.whl \
+ && python /tmp/runtime.py deeplc-ms2pip-cpu \
+ && python -m pip check
+RUN rescoring --help \
+ && python -c "import importlib.util as u; import tensorflow as tf, pyopenms; from quantmsrescore.annotator import FeatureAnnotator; FeatureAnnotator('deeplc,ms2pip'); assert not tf.test.is_built_with_cuda(); assert all(u.find_spec(x) is None for x in ('torch', 'peptdeep', 'nvidia', 'triton'))"
+
+FROM runtime AS alphapeptdeep-gpu
+ENV RESCORING_FEATURE_GENERATORS=alphapeptdeep \
+    RESCORING_DOWNLOAD_MODELS=alphapeptdeep
+RUN --mount=type=bind,from=packaging,source=/locks/alphapeptdeep-gpu.lock,target=/tmp/runtime.lock \
+    --mount=type=bind,from=packaging,source=/build/dist,target=/tmp/dist \
+    --mount=type=bind,from=packaging,source=/build/containers/runtime.py,target=/tmp/runtime.py \
+    python -m pip install --no-cache-dir --no-deps --no-compile --only-binary=:all: --require-hashes -r /tmp/runtime.lock \
+ && python -m pip install --no-cache-dir --no-deps --no-compile /tmp/dist/*.whl \
+ && python /tmp/runtime.py alphapeptdeep-gpu \
+ && python -m pip check
+RUN rescoring --help \
+ && python -c "import importlib.util as u; import torch, pyopenms; from quantmsrescore.alphapeptdeep import AlphaPeptDeepAnnotator; assert torch.version.cuda is not None; assert all(u.find_spec(x) is None for x in ('tensorflow', 'deeplc', 'ms2rescore'))"
 
 FROM runtime AS cpu
-RUN --mount=type=bind,from=packaging,source=/tmp/cpu.lock,target=/tmp/runtime.lock \
+RUN --mount=type=bind,from=packaging,source=/locks/cpu.lock,target=/tmp/runtime.lock \
     --mount=type=bind,from=packaging,source=/build/dist,target=/tmp/dist \
     --mount=type=bind,from=packaging,source=/build/containers/runtime.py,target=/tmp/runtime.py \
     --mount=type=cache,target=/root/.cache/pip,id=rescoring-pip \
@@ -41,7 +76,7 @@ RUN rescoring --help \
 
 # Keep the CUDA image as the default target for existing build commands.
 FROM runtime AS gpu
-RUN --mount=type=bind,from=packaging,source=/tmp/gpu.lock,target=/tmp/runtime.lock \
+RUN --mount=type=bind,from=packaging,source=/locks/gpu.lock,target=/tmp/runtime.lock \
     --mount=type=bind,from=packaging,source=/build/dist,target=/tmp/dist \
     python -m pip install --no-cache-dir --no-deps --no-compile --only-binary=:all: --require-hashes -r /tmp/runtime.lock \
  && python -m pip install --no-cache-dir --no-deps --no-compile /tmp/dist/*.whl \
