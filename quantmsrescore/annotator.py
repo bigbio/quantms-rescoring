@@ -3,7 +3,7 @@ from __future__ import annotations
 import copy
 import gc
 from pathlib import Path
-from typing import Optional, Set, Union
+from typing import TYPE_CHECKING, Optional, Set, Union
 from psm_utils import PSMList, PSM
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -12,6 +12,10 @@ from quantmsrescore.idparquet_reader import ParquetRescoringReader
 from quantmsrescore.logging_config import get_logger
 from quantmsrescore.openms import OpenMSHelper, clear_spectrum_cache
 from quantmsrescore.predictors import PREDICTORS, require_cuda, require_predictors
+
+if TYPE_CHECKING:
+    from quantmsrescore.deeplc import DeepLCAnnotator
+    from quantmsrescore.ms2pip import MS2PIPAnnotator
 
 # Get logger for this module
 logger = get_logger(__name__)
