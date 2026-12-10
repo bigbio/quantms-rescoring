@@ -51,10 +51,13 @@ def adapt_metadata(variant: str) -> None:
     if variant in {"cpu", "deeplc-ms2pip-cpu"}:
         for name in ("deeplc", "deeplcretrainer"):
             changes[name] = {"tensorflow": "tensorflow-cpu"}
+        changes["quantms-rescoring"] = {"tensorflow": "tensorflow-cpu"}
     if variant == "deeplc-ms2pip-cpu":
-        changes["quantms-rescoring"] = {"peptdeep": None, "torch": None}
+        changes["quantms-rescoring"].update({"peptdeep": None, "torch": None})
     if variant == "alphapeptdeep-gpu":
-        changes["quantms-rescoring"] = {"deeplc": None, "ms2rescore": None}
+        changes["quantms-rescoring"] = {
+            "deeplc": None, "ms2rescore": None, "tensorflow": None, "keras": None,
+        }
     for name, replacements in changes.items():
         distribution = importlib.metadata.distribution(name)
         metadata = next(file for file in distribution.files if file.name == "METADATA")

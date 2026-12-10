@@ -66,9 +66,8 @@
      env:
        RETRY_TIMES: 3
        RETRY_DELAY: 30
-       SINGULARITY_TMPDIR: /tmp/singularity-tmp
-       SINGULARITY_CACHEDIR: /tmp/singularity-cache
-       SINGULARITY_LIBRARYDIR: /tmp/singularity-lib
+       APPTAINER_TMPDIR: /tmp/apptainer-tmp
+       APPTAINER_CACHEDIR: /tmp/apptainer-cache
 
      steps:
      - name: Free up disk space before build
@@ -130,31 +129,33 @@
          sudo apt-get clean
          sudo rm -rf /var/lib/apt/lists/*
 
-     - name: Set up Singularity
+     - name: Set up Apptainer
        if: ${{ matrix.target == 'gpu' && github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.push_images) }}
-       uses: eWaterCycle/setup-singularity@931d4e31109e875b13309ae1d07c70ca8fbc8537
+       uses: eWaterCycle/setup-apptainer@95b5c781df5f72fd2271cc3cff06904a09d2a087 # v3
        with:
-         singularity-version: 3.8.7
+         apptainer-version: 1.6.0
 
-     - name: Prepare Singularity temp dir
+     - name: Prepare Apptainer directories
        if: ${{ matrix.target == 'gpu' && github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.push_images) }}
-       run: mkdir -p /tmp/singularity-tmp /tmp/singularity-cache /tmp/singularity-lib
+       run: mkdir -p "$APPTAINER_TMPDIR" "$APPTAINER_CACHEDIR"
 
-     - name: Convert Docker image to Singularity
+     - name: Convert Docker image to SIF
        if: ${{ matrix.target == 'gpu' && github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.push_images) }}
        run: |
-         singularity build --disable-cache quantms-rescoring.sif docker://ghcr.io/bigbio/quantms-rescoring:${{ steps.version.outputs.VERSION }}
+         apptainer build --disable-cache quantms-rescoring.sif docker://ghcr.io/bigbio/quantms-rescoring:${{ steps.version.outputs.VERSION }}
          ls -la quantms-rescoring.sif
 
      - name: Login and Deploy Container
        if: ${{ matrix.target == 'gpu' && github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.push_images) }}
        env:
          IS_RELEASE: ${{ github.event_name == 'release' }}
+         GHCR_TOKEN: ${{ secrets.GHCR_TOKEN }}
+         GHCR_USERNAME: ${{ secrets.GHCR_USERNAME }}
        run: |
-         echo ${{ secrets.GHCR_TOKEN }} | singularity remote login -u ${{ secrets.GHCR_USERNAME }} --password-stdin oras://ghcr.io
-         singularity push quantms-rescoring.sif oras://ghcr.io/bigbio/quantms-rescoring-sif:${{ steps.version.outputs.VERSION }}
+         printf '%s\n' "$GHCR_TOKEN" | apptainer registry login -u "$GHCR_USERNAME" --password-stdin oras://ghcr.io
+         apptainer push quantms-rescoring.sif oras://ghcr.io/bigbio/quantms-rescoring-sif:${{ steps.version.outputs.VERSION }}
          if [[ "${{ env.IS_RELEASE }}" == "true" || "${{ github.event_name }}" == "release" ]]; then
-           singularity push quantms-rescoring.sif oras://ghcr.io/bigbio/quantms-rescoring-sif:latest
+           apptainer push quantms-rescoring.sif oras://ghcr.io/bigbio/quantms-rescoring-sif:latest
          fi
 
      - name: Notify on success
