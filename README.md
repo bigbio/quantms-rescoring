@@ -257,15 +257,18 @@ Install quantms-rescoring using one of the following methods:
 
 **Using Docker**
 
+Use the CPU-only image for jobs that do not need CUDA. It has the same
+`rescoring` commands and model options. Starting with releases built by the
+two-target workflow, CPU images use `latest-cpu` and `<version>-cpu`; existing
+`latest`, `<version>`, and Singularity tags remain CUDA-capable.
+Both Docker variants are Linux `amd64` (Apple Silicon Docker uses emulation).
+
 ```sh
-# Pull the latest image from GitHub Container Registry
-❯ docker pull ghcr.io/bigbio/quantms-rescoring:latest
+# CPU-only
+docker run --rm --platform linux/amd64 ghcr.io/bigbio/quantms-rescoring:latest-cpu rescoring --help
 
-# Run the container
-❯ docker run --rm ghcr.io/bigbio/quantms-rescoring:latest --help
-
-# Run with data mounted
-❯ docker run --rm -v /path/to/data:/data ghcr.io/bigbio/quantms-rescoring:latest rescoring msrescore2feature --help
+# CUDA-capable (on an NVIDIA host with NVIDIA Container Toolkit)
+docker run --rm --gpus all -v /path/to/data:/data ghcr.io/bigbio/quantms-rescoring:latest rescoring msrescore2feature --help
 ```
 
 **Build from source:**
@@ -305,12 +308,19 @@ Install quantms-rescoring using one of the following methods:
 **Build Docker image locally:**
 
 ```sh
-# Build the Docker image
-❯ docker build -t quantms-rescoring:latest .
+# CPU-only
+docker build --platform linux/amd64 --target cpu -t quantms-rescoring:local-cpu .
+docker run --rm --platform linux/amd64 quantms-rescoring:local-cpu rescoring --help
 
-# Test the image
-❯ ./scripts/test-docker.sh latest
+# CUDA-capable (also the default target)
+docker build --platform linux/amd64 --target gpu -t quantms-rescoring:local-gpu .
 ```
+
+Container dependencies are locked separately from source installs. Update them
+with Poetry 2.1.3 and Python 3.11 (`poetry -C containers lock` and
+`poetry -C containers/cpu lock`), then rebuild both targets. Both images use
+CPU XGBoost because MS2PIP evaluates pretrained trees on CPU. The GPU image
+retains CUDA-enabled PyTorch and TensorFlow.
 
 ### HPC and Nextflow Integration
 

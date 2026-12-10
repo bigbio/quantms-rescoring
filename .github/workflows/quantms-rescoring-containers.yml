@@ -7,6 +7,9 @@
      branches: [ "main" ]
      paths:
        - 'Dockerfile'
+       - 'containers/**'
+       - 'pyproject.toml'
+       - 'quantmsrescore/**'
        - '.github/workflows/**'
    release:
      types: [published]
@@ -27,6 +30,14 @@
    build-quantms-rescoring:
      name: Build and Push QuantMS-Rescoring Docker Images
      runs-on: ubuntu-latest
+     strategy:
+       fail-fast: false
+       matrix:
+         include:
+           - target: gpu
+             suffix: ''
+           - target: cpu
+             suffix: '-cpu'
      permissions:
        contents: read
        packages: write
@@ -53,6 +64,7 @@
        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
 
      - name: Log in to GitHub Container Registry
+       if: ${{ github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.push_images) }}
        uses: docker/login-action@5e57cd118135c172c3672efd75eb46360885c0ef
        with:
          registry: ghcr.io
@@ -63,25 +75,26 @@
        id: version
        run: |
          VERSION=$(grep '^version = ' pyproject.toml | cut -d'"' -f2)
-         echo "VERSION=$VERSION" >> $GITHUB_OUTPUT
+         echo "VERSION=$VERSION" >> "$GITHUB_OUTPUT"
          echo "Extracted version: $VERSION"
          # Extract major and minor version
-         MAJOR=$(echo $VERSION | cut -d'.' -f1)
-         MINOR=$(echo $VERSION | cut -d'.' -f2)
-         echo "MAJOR=$MAJOR" >> $GITHUB_OUTPUT
-         echo "MINOR=$MINOR" >> $GITHUB_OUTPUT
+         MAJOR=$(echo "$VERSION" | cut -d'.' -f1)
+         MINOR=$(echo "$VERSION" | cut -d'.' -f2)
+         echo "MAJOR=$MAJOR" >> "$GITHUB_OUTPUT"
+         echo "MINOR=$MINOR" >> "$GITHUB_OUTPUT"
          echo "Major.Minor: $MAJOR.$MINOR"
 
      - name: Build and Push QuantMS-Rescoring image
        uses: docker/build-push-action@ca052bb54ab0790a636c9b5f226502c73d547a25
        with:
          context: .
-         push: ${{ github.event_name != 'workflow_dispatch' || github.event.inputs.push_images == 'true' }}
+         target: ${{ matrix.target }}
+         push: ${{ github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.push_images) }}
          tags: |
-           ghcr.io/bigbio/quantms-rescoring:latest
-           ghcr.io/bigbio/quantms-rescoring:${{ steps.version.outputs.VERSION }}
-         cache-from: type=gha
-         cache-to: type=gha,mode=min
+           ghcr.io/bigbio/quantms-rescoring:latest${{ matrix.suffix }}
+           ghcr.io/bigbio/quantms-rescoring:${{ steps.version.outputs.VERSION }}${{ matrix.suffix }}
+         cache-from: type=gha,scope=rescoring-${{ matrix.target }}
+         cache-to: type=gha,mode=min,scope=rescoring-${{ matrix.target }}
          build-args: |
            BUILDKIT_INLINE_CACHE=1
          provenance: false
@@ -89,6 +102,7 @@
          platforms: linux/amd64
 
      - name: Free up disk space after build
+       if: ${{ matrix.target == 'gpu' && github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.push_images) }}
        run: |
          docker image rm ghcr.io/bigbio/quantms-rescoring:latest || true
          docker system prune -af || true
@@ -96,22 +110,23 @@
          sudo rm -rf /var/lib/apt/lists/*
 
      - name: Set up Singularity
-       if: ${{ github.event_name != 'workflow_dispatch' || github.event.inputs.push_images == 'true' }}
+       if: ${{ matrix.target == 'gpu' && github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.push_images) }}
        uses: eWaterCycle/setup-singularity@931d4e31109e875b13309ae1d07c70ca8fbc8537
        with:
          singularity-version: 3.8.7
 
      - name: Prepare Singularity temp dir
+       if: ${{ matrix.target == 'gpu' && github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.push_images) }}
        run: mkdir -p /tmp/singularity-tmp /tmp/singularity-cache /tmp/singularity-lib
 
      - name: Convert Docker image to Singularity
-       if: ${{ github.event_name != 'workflow_dispatch' || github.event.inputs.push_images == 'true' }}
+       if: ${{ matrix.target == 'gpu' && github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.push_images) }}
        run: |
-         singularity build --disable-cache quantms-rescoring.sif docker://ghcr.io/bigbio/quantms-rescoring:latest
+         singularity build --disable-cache quantms-rescoring.sif docker://ghcr.io/bigbio/quantms-rescoring:${{ steps.version.outputs.VERSION }}
          ls -la quantms-rescoring.sif
 
      - name: Login and Deploy Container
-       if: (github.event_name != 'pull_request')
+       if: ${{ matrix.target == 'gpu' && github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.push_images) }}
        env:
          IS_RELEASE: ${{ github.event_name == 'release' }}
        run: |
@@ -124,7 +139,7 @@
      - name: Notify on success
        if: success()
        run: |
-         echo "::notice::Successfully built and pushed QuantMS-Rescoring Docker and Singularity images to ghcr.io/bigbio"
+         echo "::notice::Successfully built the QuantMS-Rescoring ${{ matrix.target }} image"
 
      - name: Notify on failure
        if: failure()
