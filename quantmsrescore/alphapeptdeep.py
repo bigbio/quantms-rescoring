@@ -2,7 +2,6 @@ import pandas as pd
 from peptdeep.pretrained_models import ModelManager
 from peptdeep.mass_spec.match import match_centroid_mz
 from alphabase.peptide.fragment import create_fragment_mz_dataframe
-from ms2rescore.feature_generators.base import FeatureGeneratorBase, FeatureGeneratorException
 from typing import Optional, Tuple, List, Union, Generator, Dict, Any
 
 from psm_utils import PSMList, PSM
@@ -16,7 +15,7 @@ from quantmsrescore.openms import (
 )
 from quantmsrescore.ms2_model_manager import MS2ModelManager
 from quantmsrescore.utils import worker_pool
-from ms2rescore.utils import infer_spectrum_path
+from quantmsrescore.spectrum_paths import infer_spectrum_path
 import ms2pip.exceptions as exceptions
 import numpy as np
 from math import ceil
@@ -35,7 +34,11 @@ import warnings
 logger = get_logger(__name__)
 
 
-class AlphaPeptDeepFeatureGenerator(FeatureGeneratorBase):
+class FeatureGeneratorException(Exception):
+    """An AlphaPeptDeep feature could not be generated."""
+
+
+class AlphaPeptDeepFeatureGenerator:
     """Generate AlphaPeptDeep-based features."""
 
     def __init__(
@@ -49,6 +52,7 @@ class AlphaPeptDeepFeatureGenerator(FeatureGeneratorBase):
             model_dir: Optional[str] = None,
             consider_modloss: bool = False,
             processes: int = 1,
+            device: str = "cpu",
             **kwargs,
     ) -> None:
         """
@@ -77,8 +81,8 @@ class AlphaPeptDeepFeatureGenerator(FeatureGeneratorBase):
             Names of the features that will be added to the PSMs.
 
         """
-        super().__init__(*args, **kwargs)
         self.model = model
+        self.device = device
         self.ms2_tolerance = ms2_tolerance
         self.ms2_tolerance_unit = ms2_tolerance_unit
         self.spectrum_path = spectrum_path
@@ -189,7 +193,7 @@ class AlphaPeptDeepFeatureGenerator(FeatureGeneratorBase):
                 try:
                     model_mgr = MS2ModelManager(
                         mask_modloss=not self._consider_modloss,
-                        device="cpu",
+                        device=self.device,
                         model_dir=self.model_dir
                     )
 
@@ -416,6 +420,7 @@ class AlphaPeptDeepAnnotator(AlphaPeptDeepFeatureGenerator):
             transfer_learning_test_ratio: float = 0.3,
             save_retrain_model: bool = False,
             epoch_to_train_ms2: int = 20,
+            device: str = "cpu",
             **kwargs,
     ):
         super().__init__(
@@ -427,6 +432,7 @@ class AlphaPeptDeepAnnotator(AlphaPeptDeepFeatureGenerator):
             spectrum_id_pattern=spectrum_id_pattern,
             model_dir=model_dir,
             processes=processes,
+            device=device,
             kwargs=kwargs,
         )
         self._calibration_set_size: float = calibration_set_size
@@ -720,7 +726,7 @@ class AlphaPeptDeepAnnotator(AlphaPeptDeepFeatureGenerator):
         else:
             model_mgr = MS2ModelManager(
                 mask_modloss=not self._consider_modloss,
-                device="cpu",
+                device=self.device,
                 model_dir=self.model_dir
             )
             return model_mgr, self._transfer_learning

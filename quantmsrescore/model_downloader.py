@@ -12,7 +12,7 @@ from typing import Optional
 import click
 import ms2pip
 from quantmsrescore.logging_config import configure_logging, get_logger
-from quantmsrescore.ms2_model_manager import MS2ModelManager
+from quantmsrescore.predictors import PredictorUnavailable, require_predictors
 
 # Get logger for this module
 logger = get_logger(__name__)
@@ -47,11 +47,13 @@ def download_alphapeptdeep_models(model_dir: Optional[Path] = None) -> None:
         If model download fails.
     """
     try:
+        from quantmsrescore.ms2_model_manager import MS2ModelManager
+
         logger.info("Downloading AlphaPeptDeep models...")
 
         # Download models to specified location or default
         target_dir = str(model_dir) if model_dir else "."
-        MS2ModelManager(model_dir=target_dir)
+        MS2ModelManager(model_dir=target_dir, device="cpu")
         logger.info("AlphaPeptDeep models downloaded successfully.")
 
     except ImportError:
@@ -78,6 +80,7 @@ def download_alphapeptdeep_models(model_dir: Optional[Path] = None) -> None:
     "--models",
     help="Comma-separated list of models to download: ms2pip, alphapeptdeep (default: ms2pip,alphapeptdeep)",
     default="ms2pip,alphapeptdeep",
+    envvar="RESCORING_DOWNLOAD_MODELS",
 )
 def download_models(model_dir: Optional[str], log_level: str, models: str) -> None:
     """
@@ -136,6 +139,11 @@ def download_models(model_dir: Optional[str], log_level: str, models: str) -> No
         error_msg = "No models specified. Please provide at least one model to download."
         logger.error(error_msg)
         raise click.BadParameter(error_msg)
+
+    try:
+        require_predictors(*models_list)
+    except PredictorUnavailable as exc:
+        raise click.UsageError(str(exc)) from exc
 
     logger.info("Starting model download process...")
     if target_dir:

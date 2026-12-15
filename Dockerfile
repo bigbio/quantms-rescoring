@@ -1,67 +1,85 @@
-# ===================
-# Stage 1: Build
-# ===================
-FROM python:3.11-slim AS builder
+# syntax=docker/dockerfile:1
+ARG PYTHON_IMAGE=python:3.11-slim-trixie@sha256:7032841967d07aa3353905945dc186901c89b6b319c61425f4439f677a4a8a34
+FROM --platform=$BUILDPLATFORM ${PYTHON_IMAGE} AS packaging
+RUN python -m venv /tools \
+ && /tools/bin/pip install --no-cache-dir poetry==2.1.3 poetry-plugin-export==1.9.0
+WORKDIR /build
+COPY pyproject.toml README.md ./
+COPY quantmsrescore ./quantmsrescore
+COPY containers ./containers
+RUN /tools/bin/poetry build --format wheel \
+ && mkdir /locks \
+ && for profile in gpu cpu deeplc-ms2pip-cpu alphapeptdeep-gpu; do \
+      case "$profile" in \
+        gpu) project=containers ;; \
+        cpu) project=containers/cpu ;; \
+        deeplc-ms2pip-cpu) project=containers/deeplc-ms2pip ;; \
+        alphapeptdeep-gpu) project=containers/alphapeptdeep ;; \
+      esac; \
+      /tools/bin/poetry -C "$project" check --lock \
+      && /tools/bin/poetry -C "$project" export --output "/locks/$profile.lock" || exit 1; \
+    done \
+ && python containers/runtime.py export /locks
 
-ENV DEBIAN_FRONTEND=noninteractive
-
+FROM ${PYTHON_IMAGE} AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential \
-    libglib2.0-0 \
+    libglib2.0-0t64 \
     libgomp1 \
-    libhdf5-dev \
-    libnetcdf-dev \
-    libxml2 \
-    libxslt1.1 \
-    libssl3 \
-    libffi-dev \
     procps \
  && rm -rf /var/lib/apt/lists/*
-
-#RUN sed -i '/en_US.UTF-8/s/^# //g' /etc/locale.gen && \
-#    locale-gen
-
+ENV HOME=/app \
+    PEPTDEEP_HOME=/app \
+    MPLCONFIGDIR=/app/.config/matplotlib \
+    LANG=C.UTF-8 \
+    PYTHONDONTWRITEBYTECODE=1
 WORKDIR /app
-COPY . .
+RUN --mount=type=bind,from=packaging,source=/locks/common.lock,target=/tmp/runtime.lock \
+    python -m pip install --no-cache-dir --no-deps --no-compile --only-binary=:all: --require-hashes -r /tmp/runtime.lock \
+ && chmod 0755 /app
 
-RUN pip install --no-cache-dir pip==25.1.1 && \
-    pip install --no-cache-dir poetry==2.1.3 && \
-    poetry build && \
-    pip install --no-cache-dir dist/*.whl && \
-    pip cache purge
+FROM runtime AS deeplc-ms2pip-cpu
+ENV RESCORING_DOWNLOAD_MODELS=ms2pip
+RUN --mount=type=bind,from=packaging,source=/locks/deeplc-ms2pip-cpu.lock,target=/tmp/runtime.lock \
+    --mount=type=bind,from=packaging,source=/build/dist,target=/tmp/dist \
+    --mount=type=bind,from=packaging,source=/build/containers/runtime.py,target=/tmp/runtime.py \
+    python -m pip install --no-cache-dir --no-deps --no-compile --only-binary=:all: --require-hashes -r /tmp/runtime.lock \
+ && python -m pip install --no-cache-dir --no-deps --no-compile /tmp/dist/*.whl \
+ && python /tmp/runtime.py deeplc-ms2pip-cpu \
+ && python -m pip check
+RUN rescoring --help \
+ && python -c "import importlib.util as u; import tensorflow as tf, pyopenms; from quantmsrescore.annotator import FeatureAnnotator; FeatureAnnotator('deeplc,ms2pip'); assert not tf.test.is_built_with_cuda(); assert all(u.find_spec(x) is None for x in ('torch', 'peptdeep', 'nvidia', 'triton'))"
 
-# ===================
-# Stage 2: Runtime
-# ===================
-FROM python:3.11-slim AS final
+FROM runtime AS alphapeptdeep-gpu
+ENV RESCORING_FEATURE_GENERATORS=alphapeptdeep \
+    RESCORING_DOWNLOAD_MODELS=alphapeptdeep
+RUN --mount=type=bind,from=packaging,source=/locks/alphapeptdeep-gpu.lock,target=/tmp/runtime.lock \
+    --mount=type=bind,from=packaging,source=/build/dist,target=/tmp/dist \
+    --mount=type=bind,from=packaging,source=/build/containers/runtime.py,target=/tmp/runtime.py \
+    python -m pip install --no-cache-dir --no-deps --no-compile --only-binary=:all: --require-hashes -r /tmp/runtime.lock \
+ && python -m pip install --no-cache-dir --no-deps --no-compile /tmp/dist/*.whl \
+ && python /tmp/runtime.py alphapeptdeep-gpu \
+ && python -m pip check
+RUN rescoring --help \
+ && python -c "import importlib.util as u; import torch, pyopenms; from quantmsrescore.alphapeptdeep import AlphaPeptDeepAnnotator; assert torch.version.cuda is not None; assert all(u.find_spec(x) is None for x in ('tensorflow', 'deeplc', 'ms2rescore'))"
 
-ENV DEBIAN_FRONTEND=noninteractive
-ENV LANG=en_US.UTF-8
-ENV LANGUAGE=en_US:en
+FROM runtime AS cpu
+RUN --mount=type=bind,from=packaging,source=/locks/cpu.lock,target=/tmp/runtime.lock \
+    --mount=type=bind,from=packaging,source=/build/dist,target=/tmp/dist \
+    --mount=type=bind,from=packaging,source=/build/containers/runtime.py,target=/tmp/runtime.py \
+    --mount=type=cache,target=/root/.cache/pip,id=rescoring-pip \
+    PIP_CACHE_DIR=/root/.cache/pip python -m pip install --no-deps --no-compile --only-binary=:all: --require-hashes -r /tmp/runtime.lock \
+ && python -m pip install --no-cache-dir --no-deps --no-compile /tmp/dist/*.whl \
+ && python /tmp/runtime.py cpu \
+ && python -m pip check
+RUN rescoring --help \
+ && python -c "import tensorflow as tf, torch, pyopenms; assert not tf.test.is_built_with_cuda(); assert torch.version.cuda is None"
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential \
-    libglib2.0-0 \
-    libgomp1 \
-    libhdf5-dev \
-    libnetcdf-dev \
-    libxml2 \
-    libxslt1.1 \
-    libssl3 \
-    libffi-dev \
-    procps \
- && rm -rf /var/lib/apt/lists/*
-
-#RUN sed -i '/en_US.UTF-8/s/^# //g' /etc/locale.gen && \
-#    locale-gen
-
-COPY --from=builder /usr/local /usr/local
-
-ENV HOME=/app
-ENV PEPTDEEP_HOME=/app
-ENV MPLCONFIGDIR=/app/.config/matplotlib
-
-WORKDIR /app
-RUN chmod -R 755 /app
-
-RUN python3.11 -c "import pyopenms; print('pyOpenMS imported successfully')"
+# Keep the CUDA image as the default target for existing build commands.
+FROM runtime AS gpu
+RUN --mount=type=bind,from=packaging,source=/locks/gpu.lock,target=/tmp/runtime.lock \
+    --mount=type=bind,from=packaging,source=/build/dist,target=/tmp/dist \
+    python -m pip install --no-cache-dir --no-deps --no-compile --only-binary=:all: --require-hashes -r /tmp/runtime.lock \
+ && python -m pip install --no-cache-dir --no-deps --no-compile /tmp/dist/*.whl \
+ && python -m pip check
+RUN rescoring --help \
+ && python -c "import tensorflow as tf, torch, pyopenms; assert tf.test.is_built_with_cuda(); assert torch.version.cuda is not None"
