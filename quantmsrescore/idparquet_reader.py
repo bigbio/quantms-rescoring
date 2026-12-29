@@ -44,6 +44,28 @@ run_identifier = f"quantms-rescoring_{now.strftime('%Y-%m-%d_%H:%M:%S')}"
 # representation, so it must be an explicit, deliberate choice.
 ALLOW_LEGACY_MERGE_ENV = "QUANTMSRESCORE_ALLOW_LEGACY_MULTI_ENGINE"
 
+# Terminal modifications already reported as unresolvable by alphabase lookup.
+_WARNED_UNRESOLVED_TERMINAL_MODS = set()
+
+# Lazily loaded alphabase MOD_MASS table. alphabase is not installed in every
+# container (the slim DeepLC/MS2PIP image drops PeptDeep), so it must not be
+# imported at module load time.
+_MOD_MASS: Optional[Dict[str, float]] = None
+_MOD_MASS_IMPORT_FAILED = False
+
+
+def _get_mod_mass_table() -> Optional[Dict[str, float]]:
+    """Return alphabase's MOD_MASS table, or None if alphabase is unavailable."""
+    global _MOD_MASS, _MOD_MASS_IMPORT_FAILED
+    if _MOD_MASS is None and not _MOD_MASS_IMPORT_FAILED:
+        try:
+            from alphabase.constants.modification import MOD_MASS
+        except ImportError:
+            _MOD_MASS_IMPORT_FAILED = True
+        else:
+            _MOD_MASS = MOD_MASS
+    return _MOD_MASS
+
 
 class UnsupportedEngineMergeError(ValueError):
     """Raised when a multi-engine merge contains an unregistered search engine.
@@ -184,17 +206,94 @@ class ParquetRescoringReader(ParquetReader):
     @staticmethod
     def _extract_sequence(peptide: str) -> str:
         """Extract unmodified peptide sequence."""
-        if peptide is None:
+        if not isinstance(peptide, str):
             return None
 
         sequence = re.sub(r"\[.*?\]", "", peptide)
         sequence = re.sub(r"\(.*?\)", "", sequence)
 
-        return sequence
+        # Strip terminal separators left behind by ProForma (`[mod]-PEP`) and
+        # OpenMS (`.[mod]PEP`) notation.
+        return sequence.strip(".-")
 
     @staticmethod
-    def _extract_modifications(modifications):
-        """Convert OpenMS parquet modification structure into AlphaPeptDeep format."""
+    def _terminal_mod_candidates(
+        mod_name: str, aa: str, residue: Optional[str]
+    ) -> List[str]:
+        """Build alphabase keys for a terminal modification, most specific first.
+
+        OpenMS reports terminal sites without the residue (`N-term`,
+        `Protein N-term`, `C-term`, `Protein C-term`), while alphabase defines
+        some terminal modifications only in residue-specific form (e.g.
+        `Gln->pyro-Glu@Q^Any_N-term`). The residue is taken from the
+        unmodified peptide sequence and may be ``None`` when unavailable.
+        """
+        if aa in ("N-term", "Protein N-term"):
+            if aa == "Protein N-term":
+                terms = ("Protein_N-term", "Any_N-term")
+            else:
+                terms = ("Any_N-term", "Protein_N-term")
+        elif aa == "Protein C-term":
+            terms = ("Protein_C-term", "Any_C-term")
+        else:
+            terms = ("Any_C-term", "Protein_C-term")
+
+        candidates = []
+        for term in terms:
+            if residue:
+                candidates.append(f"{mod_name}@{residue}^{term}")
+            candidates.append(f"{mod_name}@{term}")
+        return candidates
+
+    @staticmethod
+    def _resolve_terminal_mod_name(
+        mod_name: str, aa: str, residue: Optional[str]
+    ) -> str:
+        """Resolve an OpenMS terminal modification to a key defined by alphabase.
+
+        Tries the residue-specific and generic keys (see
+        :meth:`_terminal_mod_candidates`) and returns the first one present in
+        alphabase's ``MOD_MASS``. If none is defined, a warning is logged once
+        and the generic key for the reported terminus is returned. If alphabase
+        is not installed, the legacy generic names are returned untouched.
+        """
+        candidates = ParquetRescoringReader._terminal_mod_candidates(
+            mod_name, aa, residue
+        )
+        mod_mass = _get_mod_mass_table()
+        if mod_mass is None:
+            # No alphabase in this environment (e.g. the DeepLC/MS2PIP image):
+            # nothing will look these names up, so keep the legacy generic form.
+            return f"{mod_name}@Any_{'N' if 'N-term' in aa else 'C'}-term"
+
+        for candidate in candidates:
+            if candidate in mod_mass:
+                return candidate
+
+        family = "Protein" if aa.startswith("Protein") else "Any"
+        terminus = "N" if "N-term" in aa else "C"
+        fallback = f"{mod_name}@{family}_{terminus}-term"
+
+        key = (mod_name, aa)
+        if key not in _WARNED_UNRESOLVED_TERMINAL_MODS:
+            _WARNED_UNRESOLVED_TERMINAL_MODS.add(key)
+            residue_info = f" (residue {residue})" if residue else ""
+            logger.warning(
+                f"Terminal modification '{mod_name}' at {aa}{residue_info} is not "
+                f"defined in alphabase (tried: {', '.join(candidates)}). Falling "
+                f"back to '{fallback}', which may fail downstream mass calculation."
+            )
+        return fallback
+
+    @staticmethod
+    def _extract_modifications(modifications, sequence: Optional[str] = None):
+        """Convert OpenMS parquet modification structure into AlphaPeptDeep format.
+
+        ``sequence`` is the unmodified peptide sequence. It is required to
+        resolve residue-specific terminal modifications such as
+        ``Gln->pyro-Glu@Q^Any_N-term``, whose residue is not part of the
+        OpenMS modification position.
+        """
         # empty input
         if modifications is None:
             return "", ""
@@ -253,14 +352,24 @@ class ParquetRescoringReader(ParquetReader):
 
                     # N-terminal modification
                     if aa in ["N-term", "Protein N-term"]:
-                        mods_res.append(f"{mod_name}@Any_N-term")
+                        residue = sequence[0] if isinstance(sequence, str) and sequence else None
+                        mods_res.append(
+                            ParquetRescoringReader._resolve_terminal_mod_name(
+                                mod_name, aa, residue
+                            )
+                        )
                         mod_sites.append("0")
 
                         continue
 
                     # C-terminal modification
                     if aa in ["C-term", "Protein C-term"]:
-                        mods_res.append(f"{mod_name}@Any_C-term")
+                        residue = sequence[-1] if isinstance(sequence, str) and sequence else None
+                        mods_res.append(
+                            ParquetRescoringReader._resolve_terminal_mod_name(
+                                mod_name, aa, residue
+                            )
+                        )
                         mod_sites.append("-1")
 
                         continue
@@ -450,7 +559,12 @@ class ParquetRescoringReader(ParquetReader):
                         "modifications"
                     ]
                 )
-                mods, mod_sites = self._extract_modifications(modifications)
+                sequence = self._safe_get(row, ["sequence"])
+                if not isinstance(sequence, str) or not sequence:
+                    sequence = self._extract_sequence(
+                        self._safe_get(row, ["peptidoform"])
+                    )
+                mods, mod_sites = self._extract_modifications(modifications, sequence)
 
                 # Start with all original columns
                 record = row.to_dict()
