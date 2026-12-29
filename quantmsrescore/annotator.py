@@ -1,17 +1,21 @@
+from __future__ import annotations
+
 import copy
 import gc
 from pathlib import Path
-from typing import Optional, Set, Union
+from typing import TYPE_CHECKING, Optional, Set, Union
 from psm_utils import PSMList, PSM
 import pyarrow as pa
 import pyarrow.parquet as pq
 import numpy as np
-from quantmsrescore.deeplc import DeepLCAnnotator
 from quantmsrescore.idparquet_reader import ParquetRescoringReader
 from quantmsrescore.logging_config import get_logger
-from quantmsrescore.ms2pip import MS2PIPAnnotator
 from quantmsrescore.openms import OpenMSHelper, clear_spectrum_cache
-from quantmsrescore.alphapeptdeep import AlphaPeptDeepAnnotator
+from quantmsrescore.predictors import PREDICTORS, require_cuda, require_predictors
+
+if TYPE_CHECKING:
+    from quantmsrescore.deeplc import DeepLCAnnotator
+    from quantmsrescore.ms2pip import MS2PIPAnnotator
 
 # Get logger for this module
 logger = get_logger(__name__)
@@ -80,7 +84,8 @@ class FeatureAnnotator:
                  spectrum_id_pattern: str = "(.*)", psm_id_pattern: str = "(.*)", remove_missing_spectra: bool = True,
                  ms2_only: bool = True, find_best_model: bool = False, consider_modloss: bool = False,
                  transfer_learning: bool = False, transfer_learning_test_ratio: float = 0.3,
-                 save_retrain_model: bool = False, epoch_to_train_ms2: int = 20) -> None:
+                 save_retrain_model: bool = False, epoch_to_train_ms2: int = 20,
+                 device: str = "cpu") -> None:
         """
         Initialize the Annotator with configuration parameters.
 
@@ -131,10 +136,12 @@ class FeatureAnnotator:
         epoch_to_train_ms2: int, optional
             Epochs to train AlphaPeptDeep MS2 model.
             Defaults to 20.
+        device: str, optional
+            Device for AlphaPeptDeep, either "cpu" (default) or "cuda".
         Raises
         ------
         ValueError
-            If no feature generators are provided or if neither ms2pip nor deeplc is specified.
+            If feature generators or device settings are invalid or unavailable.
         """
         # Set up logging
         from quantmsrescore.logging_config import configure_logging
@@ -145,9 +152,25 @@ class FeatureAnnotator:
         if not feature_generators:
             raise ValueError("feature_generators must be provided.")
 
-        feature_annotators = feature_generators.split(",")
-        if not any(annotator in feature_annotators for annotator in ["deeplc", "ms2pip", "alphapeptdeep"]):
-            raise ValueError("At least one of deeplc or ms2pip or alphapeptdeep must be provided.")
+        feature_annotators = {name.strip() for name in feature_generators.split(",")}
+        unknown = feature_annotators - PREDICTORS.keys()
+        if unknown:
+            raise ValueError(f"Unknown feature generator(s): {', '.join(sorted(unknown))}")
+        if device not in {"cpu", "cuda"}:
+            raise ValueError("AlphaPeptDeep device must be 'cpu' or 'cuda'.")
+        required = set(feature_annotators)
+        if find_best_model:
+            required.update(("ms2pip", "alphapeptdeep"))
+        require_predictors(*required)
+        uses_alpha = find_best_model or (
+            "alphapeptdeep" in feature_annotators and "ms2pip" not in feature_annotators
+        )
+        if (transfer_learning or save_retrain_model or device == "cuda") and not uses_alpha:
+            raise ValueError("AlphaPeptDeep must be selected to use transfer learning or --device cuda.")
+        if device == "cuda" and "deeplc" in feature_annotators:
+            raise ValueError("Run CUDA AlphaPeptDeep and DeepLC separately because DeepLC changes CUDA visibility.")
+        require_cuda(device)
+        self._device = device
 
         # Initialize state
         self._idparquet_reader = None
@@ -411,6 +434,8 @@ class FeatureAnnotator:
 
         except Exception as e:
             logger.error(f"Failed to apply AlphaPeptDeep annotation: {e}", exc_info=True)
+            if self._device == "cuda":
+                raise
             return  # Indicate failure through early return
 
         return  # Successful completion
@@ -431,6 +456,8 @@ class FeatureAnnotator:
             Configured AlphaPeptDeep annotator.
         """
 
+        from quantmsrescore.alphapeptdeep import AlphaPeptDeepAnnotator
+
         return AlphaPeptDeepAnnotator(
             ms2_tolerance=tolerance or self._ms2_tolerance,
             ms2_tolerance_unit=tolerance_unit or self._ms2_tolerance_unit,
@@ -448,7 +475,8 @@ class FeatureAnnotator:
             transfer_learning=self._transfer_learning,
             transfer_learning_test_ratio=self._transfer_learning_test_ratio,
             save_retrain_model=self._save_retrain_model,
-            epoch_to_train_ms2=self._epoch_to_train_ms2
+            epoch_to_train_ms2=self._epoch_to_train_ms2,
+            device=self._device,
         )
 
     def _create_ms2pip_annotator(
@@ -467,6 +495,8 @@ class FeatureAnnotator:
         MS2PIPAnnotator
             Configured MS2PIP annotator.
         """
+        from quantmsrescore.ms2pip import MS2PIPAnnotator
+
         return MS2PIPAnnotator(
             ms2_tolerance=tolerance or self._ms2_tolerance,
             ms2_tolerance_unit=self._ms2_tolerance_unit,
@@ -613,6 +643,8 @@ class FeatureAnnotator:
 
         except Exception as e:
             logger.error(f"Failed to apply MS2 annotation: {e}")
+            if self._device == "cuda":
+                raise
             return  # Indicate failure through early return
 
         return  # Successful completion
@@ -655,6 +687,8 @@ class FeatureAnnotator:
         DeepLCAnnotator
             Configured DeepLC annotator.
         """
+        from quantmsrescore.deeplc import DeepLCAnnotator
+
         kwargs = {"deeplc_retrain": retrain}
 
         if calibration_set_size is None:

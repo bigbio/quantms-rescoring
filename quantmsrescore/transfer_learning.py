@@ -9,9 +9,7 @@ from quantmsrescore import configure_threading, configure_torch_threads
 from quantmsrescore.idparquet_reader import ParquetRescoringReader
 from quantmsrescore.logging_config import get_logger
 from quantmsrescore.openms import OpenMSHelper, get_compiled_regex
-from quantmsrescore.alphapeptdeep import read_spectrum_file, _get_targets_df_for_psm
-from alphabase.peptide.fragment import create_fragment_mz_dataframe
-from quantmsrescore.ms2_model_manager import MS2ModelManager
+from quantmsrescore.predictors import PredictorUnavailable, require_cuda, require_predictors
 import pandas as pd
 import ms2pip.exceptions as exceptions
 
@@ -100,6 +98,7 @@ logger = get_logger(__name__)
     is_flag=True,
 )
 @click.option("--log_level", help="Logging level (default: `info`)", default="info")
+@click.option("--device", type=click.Choice(["cpu", "cuda"]), default="cpu", show_default=True)
 @click.pass_context
 def transfer_learning(
         ctx,
@@ -116,6 +115,7 @@ def transfer_learning(
         transfer_learning_test_ratio,
         epoch_to_train_ms2,
         force_transfer_learning,
+        device,
         log_level,
 ):
     """
@@ -169,7 +169,12 @@ def transfer_learning(
     # Use 1 thread per process to avoid thread explosion with multiprocessing
     # This is critical for Nextflow/Slurm where $task.cpus defines total parallelism
     # disable_gpu=True prevents CUDA initialization errors on CPU-only nodes
-    configure_threading(n_threads=1, verbose=True, disable_gpu=True)
+    configure_threading(n_threads=1, verbose=True, disable_gpu=device == "cpu")
+    try:
+        require_predictors("alphapeptdeep")
+        require_cuda(device)
+    except PredictorUnavailable as exc:
+        raise click.UsageError(str(exc)) from exc
     configure_torch_threads(n_threads=1)
 
     annotator = AlphaPeptdeepTrainer(
@@ -184,7 +189,8 @@ def transfer_learning(
         epoch_to_train_ms2=epoch_to_train_ms2,
         force_transfer_learning=force_transfer_learning,
         save_model_dir=save_model_dir,
-        log_level=log_level.upper()
+        log_level=log_level.upper(),
+        device=device,
     )
     annotator.build_consensus_idparquet(idparquet, mzml)
     annotator.fine_tune()
@@ -201,7 +207,9 @@ class AlphaPeptdeepTrainer:
                  transfer_learning_test_ratio: float = 0.3,
                  epoch_to_train_ms2: int = 20,
                  force_transfer_learning: bool = False,
-                 log_level: str = "INFO"):
+                 log_level: str = "INFO", device: str = "cpu"):
+        require_cuda(device)
+        self._device = device
         self.spec_file = None
         self.psms_df = []
         self.high_score_better = None
@@ -282,6 +290,10 @@ class AlphaPeptdeepTrainer:
             raise
 
     def fine_tune(self):
+        from alphabase.peptide.fragment import create_fragment_mz_dataframe
+        from quantmsrescore.alphapeptdeep import read_spectrum_file, _get_targets_df_for_psm
+        from quantmsrescore.ms2_model_manager import MS2ModelManager
+
         if self._consider_modloss:
             frag_types = ['b_z1', 'y_z1', 'b_z2', 'y_z2',
                           'b_modloss_z1', 'b_modloss_z2',
@@ -349,7 +361,7 @@ class AlphaPeptdeepTrainer:
 
         model_mgr = MS2ModelManager(
             mask_modloss=not self._consider_modloss,
-            device="cpu",
+            device=self._device,
             model_dir=self._model_dir
         )
 
