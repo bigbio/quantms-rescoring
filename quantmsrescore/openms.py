@@ -195,14 +195,16 @@ def organize_psms_by_spectrum_id(
     from collections import defaultdict
     psms_by_specid = defaultdict(list)
 
-    for item in enumerated_psm_list:
+    for position, item in enumerate(enumerated_psm_list):
         # Handle both enumerated tuples and raw PSM objects
         if isinstance(item, tuple) and len(item) == 2:
             psm_index, psm = item
         else:
-            # Assume it's a PSM object, enumerate on the fly
-            psm_index = enumerated_psm_list.psm_list.index(item)
-            psm = item
+            # A bare PSM: its position in the sequence is the index. Reading it
+            # from `enumerated_psm_list.psm_list` raised AttributeError whenever
+            # the argument was a plain list, and it was an O(n^2) lookup into a
+            # PSMList that also returns the wrong index for equal PSMs.
+            psm_index, psm = position, item
 
         psms_by_specid[str(psm.spectrum_id)].append((psm_index, psm))
 
